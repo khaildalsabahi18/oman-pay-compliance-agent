@@ -21,7 +21,6 @@ def load_data():
     if raw_df.empty:
         return raw_df
 
-    # Auto-map flexible column names so any CSV schema works without crashing
     col_map = {}
     for c in raw_df.columns:
         cl = c.strip().lower().replace("_", "").replace(" ", "")
@@ -58,7 +57,6 @@ def load_data():
 
     df_clean = raw_df.rename(columns=col_map).copy()
 
-    # Fill defaults for any missing columns
     if "EmpID" not in df_clean.columns:
         df_clean["EmpID"] = [f"EMP{201 + i}" for i in range(len(df_clean))]
     if "Name" not in df_clean.columns:
@@ -99,8 +97,12 @@ if df.empty:
     st.stop()
 
 # ==============================================================================
-# 2. SHARED CROSS-SESSION AGENT MEMORY
+# 2. STATUTORY CONSTANTS & SHARED AGENT MEMORY
 # ==============================================================================
+SPF_EMPLOYER_RATE = 0.11       # Fixed Omani Social Protection Law (RD 52/2023)
+SPF_EMPLOYEE_RATE = 0.075      # Fixed Omani Social Protection Law (RD 52/2023)
+RETIREMENT_AGE = 60            # Official Retirement Age
+MAX_MONTHLY_OT_HOURS = 80.0    # Oman Labour Law cap (RD 53/2023): max 4h/day * 20 days
 STATE_FILE = "agent_shared_state.json"
 
 @st.cache_resource
@@ -134,10 +136,82 @@ def log_agent_action(message):
     shared_store["agent_reasoning_log"].insert(0, f"🤖 [{timestamp}] {message}")
     save_shared_store()
 
+def compute_emp_ot_payout(emp_id, hours, ot_type):
+    matches = df[df["EmpID"].astype(str).str.upper() == emp_id.upper()]
+    if matches.empty:
+        return 0.0
+    base_sal = float(matches.iloc[0]["BaseSalary_OMR"])
+    hourly_rate = base_sal / 240.0
+    mult = 1.50 if "Night" in ot_type else 1.25
+    return round(hourly_rate * mult * float(hours), 2)
+
+def compute_campaign_estimated_cost(department, headcount, hours, ot_type):
+    if department == "All Departments":
+        sub = df
+    else:
+        sub = df[df["Department"].astype(str).str.lower() == department.lower()]
+        if sub.empty:
+            sub = df
+    avg_base = float(sub["BaseSalary_OMR"].mean())
+    avg_hourly = avg_base / 240.0
+    mult = 1.50 if "Night" in ot_type else 1.25
+    per_worker_est = round(avg_hourly * mult * float(hours), 2)
+    total_est = round(per_worker_est * int(headcount), 2)
+    return per_worker_est, total_est
+
 # ==============================================================================
-# 3. CALCULATION ENGINES (12-MONTH PAYROLL & OMANI SPF PENSION)
+# 3. QUICK ACCESS PORTAL GATEWAY (NOTE 2)
 # ==============================================================================
-def generate_annual_payroll_history(emp_record, spf_rate=0.11):
+if "auth_role" not in st.session_state:
+    st.session_state.auth_role = None
+if "auth_emp_id" not in st.session_state:
+    st.session_state.auth_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
+
+if st.session_state.auth_role is None:
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.title("🤖 Autonomous Total Rewards & Extra-Time AI Agent")
+    st.caption("MNGT3557: Compensation and Performance Management | Group G08 | Oman Labour & SPF Compliance")
+    st.divider()
+
+    st.subheader("🚪 Quick Access Portal — Select Your Workspace")
+    st.write("Choose a workspace below using one-click instant access:")
+
+    col_hr, col_emp = st.columns(2, gap="large")
+
+    with col_hr:
+        with st.container(border=True):
+            st.markdown("### 🏢 HR Specialist Portal")
+            st.write("Dispatch department extra-time campaigns with cost estimates, approve employee requests, and audit company-wide compensation budgets.")
+            st.caption("• Full Organization Command Mode\n• Real-Time OT Cost & Budget Tracking")
+            if st.button("⚡ Quick Enter: HR Specialist", type="primary", use_container_width=True):
+                st.session_state.auth_role = "HR"
+                st.rerun()
+
+    with col_emp:
+        with st.container(border=True):
+            st.markdown("### 👤 Employee Self-Service Portal")
+            st.write("Inspect your 12-month Total Rewards statement, Omani SPF retirement forecast, and accept or request extra-time shifts with exact payout previews.")
+            emp_options = [f"{r['EmpID']} - {r['Name']} ({r['Department']})" for _, r in df.iterrows()]
+            selected_emp = st.selectbox("Select Employee Profile:", emp_options, key="gateway_emp_select")
+            chosen_id = selected_emp.split(" - ")[0].strip().upper()
+
+            b_col1, b_col2 = st.columns(2)
+            if b_col1.button(f"⚡ Enter as {chosen_id}", type="primary", use_container_width=True):
+                st.session_state.auth_role = "Employee"
+                st.session_state.auth_emp_id = chosen_id
+                st.rerun()
+            first_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
+            if b_col2.button(f"🚀 Demo Shortcut ({first_emp_id})", use_container_width=True):
+                st.session_state.auth_role = "Employee"
+                st.session_state.auth_emp_id = first_emp_id
+                st.rerun()
+
+    st.stop()
+
+# ==============================================================================
+# 4. CALCULATION ENGINES (12-MONTH PAYROLL & OMANI SPF PENSION)
+# ==============================================================================
+def generate_annual_payroll_history(emp_record):
     months = [
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
@@ -148,7 +222,7 @@ def generate_annual_payroll_history(emp_record, spf_rate=0.11):
     hourly_rate = base_sal / 240.0
     is_national = str(emp_record.get("Nationality", "Omani")).strip().lower() == "omani"
 
-    monthly_pension_employer = (base_sal * spf_rate) if is_national else 0.0
+    monthly_pension_employer = (base_sal * SPF_EMPLOYER_RATE) if is_national else 0.0
     health_cover = float(emp_record["HealthCover_OMR"])
     perks = float(emp_record["FlightTickets_OMR"]) + float(emp_record["WellnessPerks_OMR"])
 
@@ -194,14 +268,14 @@ def generate_annual_payroll_history(emp_record, spf_rate=0.11):
         })
     return pd.DataFrame(records)
 
-def render_employee_statement_card(emp_id, spf_rate=0.11, unique_key="0"):
+def render_employee_statement_card(emp_id, unique_key="0"):
     matches = df[df["EmpID"].astype(str).str.upper() == emp_id.upper()]
     if matches.empty:
         st.error(f"Employee ID `{emp_id}` was not found in the workforce registry.")
         return
 
     emp_record = matches.iloc[0]
-    monthly_df = generate_annual_payroll_history(emp_record, spf_rate)
+    monthly_df = generate_annual_payroll_history(emp_record)
 
     annual_base = monthly_df["Base_Salary"].sum()
     annual_ot = monthly_df["OT_Pay"].sum()
@@ -247,14 +321,13 @@ def render_employee_statement_card(emp_id, spf_rate=0.11, unique_key="0"):
     st.markdown("##### 🛡️ Oman Social Protection Fund (SPF) & Retirement Forecast")
     age = int(emp_record.get("Age", 32))
     service_years = int(emp_record.get("YearsOfService", 8))
-    retire_age = 60
-    years_to_retire = max(0, retire_age - age)
+    years_to_retire = max(0, RETIREMENT_AGE - age)
     base_sal = float(emp_record["BaseSalary_OMR"])
     is_omani = str(emp_record.get("Nationality", "Omani")).strip().lower() == "omani"
 
     if is_omani:
-        emp_lifetime = base_sal * 0.075 * 12 * service_years
-        comp_lifetime = base_sal * spf_rate * 12 * service_years
+        emp_lifetime = base_sal * SPF_EMPLOYEE_RATE * 12 * service_years
+        comp_lifetime = base_sal * SPF_EMPLOYER_RATE * 12 * service_years
         total_fund = emp_lifetime + comp_lifetime
         accrual_rate = min(0.80, (service_years + years_to_retire) * 0.02)
         est_pension = base_sal * accrual_rate
@@ -263,13 +336,13 @@ def render_employee_statement_card(emp_id, spf_rate=0.11, unique_key="0"):
             "Retirement Metric": [
                 "Current Age / Official Retirement Age",
                 "Completed Service / Remaining Years",
-                "Employee Cumulative Contributions (7.5%)",
-                f"Company Cumulative Contributions ({spf_rate*100:.1f}%)",
+                "Employee Cumulative Contributions (7.5% Statutory)",
+                "Employer Cumulative Contributions (11.0% Statutory)",
                 "Total Accumulated SPF Value to Date",
                 "Projected Monthly Pension at Age 60"
             ],
             "Value": [
-                f"{age} yrs / {retire_age} yrs",
+                f"{age} yrs / {RETIREMENT_AGE} yrs",
                 f"{service_years} yrs completed / {years_to_retire} yrs remaining",
                 f"OMR {emp_lifetime:,.2f}",
                 f"OMR {comp_lifetime:,.2f}",
@@ -292,7 +365,7 @@ def render_employee_statement_card(emp_id, spf_rate=0.11, unique_key="0"):
             f"Annual Overtime: OMR {annual_ot:,.2f}\n"
             f"Annual Bonuses: OMR {annual_bonus:,.2f}\n"
             f"Annual Allowances: OMR {monthly_df['Cash_Allowances'].sum():,.2f}\n"
-            f"Annual Employer SPF Pension: OMR {annual_pension:,.2f}\n"
+            f"Annual Employer SPF Pension (11%): OMR {annual_pension:,.2f}\n"
             f"Annual Health & Perks: OMR {(monthly_df['Health_Insurance'].sum() + monthly_df['Perks_Subsidies'].sum()):,.2f}\n"
             f"GRAND TOTAL REWARDS INVESTMENT: OMR {annual_total_rewards:,.2f}\n"
         )
@@ -305,7 +378,7 @@ def render_employee_statement_card(emp_id, spf_rate=0.11, unique_key="0"):
             key=f"dl_{emp_id}_{unique_key}"
         )
 
-def render_workforce_audit_card(spf_rate=0.11):
+def render_workforce_audit_card():
     df_calc = df.copy()
     ot_costs = []
     for _, r in df_calc.iterrows():
@@ -318,7 +391,7 @@ def render_workforce_audit_card(spf_rate=0.11):
     def calc_ann(r):
         base = float(r["BaseSalary_OMR"])
         is_nat = str(r.get("Nationality", "Omani")).strip().lower() == "omani"
-        pen = (base * spf_rate) if is_nat else 0.0
+        pen = (base * SPF_EMPLOYER_RATE) if is_nat else 0.0
         m_tot = base + float(r["Bonus_OMR"]) + float(r["HousingAllow_OMR"]) + float(r["TransportAllow_OMR"]) + float(r["HealthCover_OMR"]) + pen + float(r["FlightTickets_OMR"]) + float(r["WellnessPerks_OMR"])
         return (m_tot * 12.0) + float(r["Agent_OT_Dec_OMR"])
 
@@ -339,18 +412,19 @@ def render_workforce_audit_card(spf_rate=0.11):
     st.bar_chart(df_calc.groupby("Department")["TotalMonthly_OMR"].sum())
 
 # ==============================================================================
-# 4. FLEXIBLE HYBRID INTENT & ENTITY PARSER (HANDLES TYPOS, ARABIC & ENGLISH)
+# 5. INTENT PARSER + FINANCIAL OT COST ESTIMATOR + COMPLIANCE GUARDRAIL (NOTE 3)
 # ==============================================================================
 def parse_agent_command(prompt_text, active_role, active_emp_id):
     text = prompt_text.strip()
     low = text.lower()
 
-    # 1. Extract Employee ID if mentioned
     emp_match = re.search(r'\b(?:emp\s*)?(20\d|21\d|220)\b', low)
     default_emp = str(df.iloc[0]["EmpID"]).upper()
-    extracted_emp = f"EMP{emp_match.group(1)}" if emp_match else (active_emp_id if active_role == "Employee" else default_emp)
+    if active_role == "Employee":
+        extracted_emp = active_emp_id
+    else:
+        extracted_emp = f"EMP{emp_match.group(1)}" if emp_match else default_emp
 
-    # 2. Extract Department
     dept = "All Departments"
     if any(k in low for k in ["operat", "ops", "عمليات", "التشغيل"]):
         dept = "Operations"
@@ -363,10 +437,8 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
     elif re.search(r'\bhr\b', low) and any(k in low for k in ["dept", "department", "قسم", "in hr", "for hr"]):
         dept = "HR"
 
-    # 3. Extract Overtime Type
     ot_type = "Night Overtime (1.50x)" if any(k in low for k in ["night", "evening", "1.5", "ليل", "مسائ"]) else "Day Overtime (1.25x)"
 
-    # 4. Extract Numbers for Headcount and Hours
     headcount = 2
     hours = 4.0
     hc_match = re.search(r'(\d+)\s*(?:worker|workers|wnat|staff|emp|employee|employees|people|guys|person|عمال|عامل|موظف|موظفين|اشخاص)', low)
@@ -385,13 +457,27 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
         elif len(filtered_nums) == 1:
             hours = float(filtered_nums[0])
 
-    # 5. Classify Intent Broadly
     ot_keywords = ["ot", "ov", "overtime", "over time", "extra", "shift", "worker", "wnat", "want", "need", "dispatch", "ساعات", "اضافي", "إضافي", "اوفر", "عمال", "موظفين", "محتاج", "ابي", "اريد"]
     audit_keywords = ["audit", "budget", "all", "company", "workforce", "department", "summary", "total cost", "highest", "average", "ميزانية", "الشركة", "الاقسام", "تدقيق", "ملخص"]
     statement_keywords = ["statement", "reward", "salary", "pay", "pension", "spf", "retire", "كشف", "راتب", "مكافآت", "تقاعد", "حماية"]
 
     if any(k in low for k in ot_keywords):
+        current_led = shared_store["approved_ot_ledger"].get(active_emp_id, {"day": 0.0, "night": 0.0})
+        already_approved = current_led["day"] + current_led["night"]
+
+        if hours <= 0 or hours > MAX_MONTHLY_OT_HOURS or (active_role == "Employee" and (already_approved + hours) > MAX_MONTHLY_OT_HOURS):
+            return {
+                "intent": "compliance_blocked",
+                "hours": hours,
+                "reply": (
+                    f"⛔ **Oman Labour Law Compliance Block (Royal Decree 53/2023):**\n"
+                    f"Your request for **{hours} overtime hours** exceeds the statutory maximum threshold (**4 hours/day** or **{MAX_MONTHLY_OT_HOURS:.0f} hours/month** cap; current approved December balance: **{already_approved:.1f} hrs**).\n\n"
+                    f"Please submit a compliant request within the legal limit (e.g., **4 to 40 hours/month**)."
+                )
+            }
+
         if active_role == "Employee" and not any(k in low for k in ["worker", "staff", "dispatch", "عمال", "موظفين"]):
+            est_earnings = compute_emp_ot_payout(active_emp_id, hours, ot_type)
             return {
                 "intent": "request_ot",
                 "emp_id": active_emp_id,
@@ -399,10 +485,16 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
                 "headcount": 1,
                 "hours": hours,
                 "ot_type": ot_type,
+                "est_payout": est_earnings,
                 "reason": text,
-                "reply": f"Understood! I have submitted your extra-time request for **{hours} hrs ({ot_type})** to HR for approval."
+                "reply": (
+                    f"✅ **Compliance Verified & Request Submitted!**\n"
+                    f"- **Requested Extra Time:** {hours} hrs ({ot_type})\n"
+                    f"- **Your Expected Overtime Bonus:** **OMR {est_earnings:,.2f}** (calculated at `{1.50 if 'Night' in ot_type else 1.25}x` of your hourly base rate, credited to your **December** payroll upon HR approval)."
+                )
             }
         else:
+            per_worker_est, total_est = compute_campaign_estimated_cost(dept, headcount, hours, ot_type)
             return {
                 "intent": "dispatch_ot",
                 "emp_id": extracted_emp,
@@ -410,7 +502,13 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
                 "headcount": headcount,
                 "hours": hours,
                 "ot_type": ot_type,
-                "reply": f"Action executed! Dispatched an extra-time campaign for **{headcount} worker(s)** for **{hours} hrs ({ot_type})** in **{dept}**."
+                "per_worker_est": per_worker_est,
+                "total_est_cost": total_est,
+                "reply": (
+                    f"✅ **Compliance Verified & Extra-Time Campaign Dispatched!**\n"
+                    f"- **Target Scope:** {headcount} worker(s) in **{dept}** for **{hours} hrs** ({ot_type})\n"
+                    f"- **Financial Impact Estimate:** **OMR {total_est:,.2f}** total company cost (~**OMR {per_worker_est:,.2f}** overtime bonus per employee based on department hourly rates; exact payout locks in as each employee accepts)."
+                )
             }
 
     if emp_match or any(k in low for k in statement_keywords):
@@ -421,12 +519,17 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
         }
 
     if any(k in low for k in audit_keywords):
+        if active_role == "Employee":
+            return {
+                "intent": "employee_statement",
+                "emp_id": active_emp_id,
+                "reply": f"🔒 **Role Privacy Guardrail:** Company-wide audits are restricted to HR Specialists. Here is your personal Total Rewards & SPF Pension statement (**{active_emp_id}**):"
+            }
         return {
             "intent": "workforce_audit",
             "reply": "Here is the live organization-wide compensation budget and workforce compliance audit:"
         }
 
-    # Dynamic Data Q&A Fallback
     top_emp = df.loc[df["BaseSalary_OMR"].idxmax()]
     avg_sal = df["BaseSalary_OMR"].mean()
     omani_cnt = (df["Nationality"].astype(str).str.lower() == "omani").sum()
@@ -436,38 +539,51 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
             f"I analyzed your query across our **{len(df)}-employee** workforce registry:\n"
             f"- **Average Monthly Base Salary:** OMR {avg_sal:,.2f}\n"
             f"- **Highest Base Earner:** {top_emp['Name']} ({top_emp['EmpID']}, {top_emp['Department']}) at OMR {top_emp['BaseSalary_OMR']:,.2f}/mo\n"
-            f"- **Workforce Split:** {omani_cnt} Omani nationals (covered under 11% SPF Pension) and {len(df) - omani_cnt} Expatriates (EOSG).\n\n"
+            f"- **Workforce Split:** {omani_cnt} Omani nationals (11% statutory SPF Pension) and {len(df) - omani_cnt} Expatriates (EOSG).\n\n"
             f"You can also ask me to **dispatch overtime workers**, **generate any employee's rewards/pension statement**, or **audit department budgets**."
         )
     }
 
 # ==============================================================================
-# 5. SIDEBAR: AGENT CONTEXT SWITCHER & POLICY KNOWLEDGE BASE
+# 6. SIDEBAR: FIXED STATUTORY RULES & QUICK ROLE SWITCHER (NOTES 1 & 2)
 # ==============================================================================
+role_key = st.session_state.auth_role
+active_emp_id = st.session_state.auth_emp_id
+
 with st.sidebar:
     st.title("🤖 HR AI Agent Control")
     st.caption("MNGT3557 | Topic 8 Autonomous Agent")
 
-    active_role = st.radio(
-        "Active User Interacting with Agent:",
-        ["🏢 HR Specialist", "👤 Employee"],
-        index=0
-    )
-    role_key = "HR" if "HR" in active_role else "Employee"
+    if role_key == "HR":
+        st.success("🏢 Logged in as: **HR Specialist**")
+    else:
+        emp_name_sb = df[df["EmpID"].astype(str).str.upper() == active_emp_id].iloc[0]["Name"]
+        st.info(f"👤 Logged in as: **{emp_name_sb} ({active_emp_id})**")
+        emp_options = [f"{r['EmpID']} - {r['Name']} ({r['Department']})" for _, r in df.iterrows()]
+        curr_idx = next((i for i, opt in enumerate(emp_options) if opt.startswith(active_emp_id)), 0)
+        new_choice = st.selectbox("Switch Employee Profile:", emp_options, index=curr_idx)
+        new_id = new_choice.split(" - ")[0].strip().upper()
+        if new_id != active_emp_id:
+            st.session_state.auth_emp_id = new_id
+            st.rerun()
 
-    emp_options = [f"{r['EmpID']} - {r['Name']} ({r['Department']})" for _, r in df.iterrows()]
-    active_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
-    if role_key == "Employee" and emp_options:
-        chosen = st.selectbox("Select Employee Context:", emp_options)
-        active_emp_id = chosen.split(" - ")[0].strip().upper()
-
-    if st.button("🔄 Sync Live Agent Memory", use_container_width=True):
+    c_sb1, c_sb2 = st.columns(2)
+    if c_sb1.button("🔄 Sync Memory", use_container_width=True):
+        st.rerun()
+    if c_sb2.button("🚪 Switch Portal", use_container_width=True):
+        st.session_state.auth_role = None
         st.rerun()
 
     st.divider()
-    st.subheader("⚖️ Omani Labour & SPF Rules")
-    spf_rate = st.slider("Employer SPF Pension Share (%)", 5.0, 20.0, 11.0, 0.5) / 100.0
-    st.caption("• Day Overtime: **1.25x** | Night OT: **1.50x**\n• Monthly Divisor: **240 hrs** | Retirement: **Age 60**")
+    st.subheader("⚖️ Statutory Omani Rules (Fixed)")
+    st.markdown(
+        "- **SPF Employer Share:** `11.0%` *(RD 52/2023)*\n"
+        "- **SPF Employee Share:** `7.5%` *(RD 52/2023)*\n"
+        "- **Official Retirement Age:** `60 Years`\n"
+        "- **Day Overtime Rate:** `1.25x` *(Divisor: 240h)*\n"
+        "- **Night Overtime Rate:** `1.50x` *(Divisor: 240h)*\n"
+        "- **Legal OT Cap:** `4h/day` *(max `80h/month`)*"
+    )
 
     st.divider()
     st.subheader("📜 Live Agent Reasoning Log")
@@ -475,12 +591,46 @@ with st.sidebar:
         st.caption(item)
 
 # ==============================================================================
-# 6. MAIN AGENT WORKSPACE (PROACTIVE ALERTS + CONVERSATIONAL AGENT)
+# 7. MAIN AGENT WORKSPACE (ISOLATED CHAT + FINANCIAL OT DETAILS)
 # ==============================================================================
-st.title("🤖 Autonomous Total Rewards & Extra-Time AI Agent")
-st.caption(f"Active Session Context: **{active_role}** {f'({active_emp_id})' if role_key == 'Employee' else '(Organization Command Mode)'}")
+context_chat_key = "HR" if role_key == "HR" else active_emp_id
 
-# Proactive Agent Notifications (Human-in-the-Loop Action Cards)
+if "chat_histories" not in st.session_state:
+    st.session_state.chat_histories = {}
+
+if context_chat_key not in st.session_state.chat_histories:
+    if role_key == "HR":
+        welcome_msg = (
+            "Hello **HR Specialist**! I am your **Autonomous Total Rewards & Extra-Time AI Agent**. "
+            "Ask me in English or Arabic to dispatch overtime shifts (with automatic cost estimation), audit department budgets, or inspect any employee's package:\n"
+            "- *\"I need 4 workers for 3 hours overtime in Operations\"*\n"
+            "- *\"Show total rewards and SPF pension forecast for EMP201\"*\n"
+            "- *\"Audit full company compensation budget\"*"
+        )
+    else:
+        emp_name_display = df[df["EmpID"].astype(str).str.upper() == active_emp_id].iloc[0]["Name"]
+        welcome_msg = (
+            f"Hello **{emp_name_display} ({active_emp_id})**! This is your private **Total Rewards & Extra-Time AI Assistant**.\n"
+            f"- Ask *\"Show my total rewards and SPF pension forecast\"* to view your 12-month breakdown.\n"
+            f"- Ask *\"I want to request 4 hours night overtime\"* to see your exact expected bonus and submit to HR."
+        )
+    st.session_state.chat_histories[context_chat_key] = [
+        {"role": "assistant", "content": welcome_msg, "action": None}
+    ]
+
+current_chat = st.session_state.chat_histories[context_chat_key]
+
+header_col, clear_col = st.columns([4, 1])
+with header_col:
+    st.title("🤖 Autonomous Total Rewards & Extra-Time AI Agent")
+    st.caption(f"Private Thread Context: **{'🏢 HR Specialist' if role_key == 'HR' else f'👤 Employee ({active_emp_id})'}**")
+with clear_col:
+    st.write("")
+    if st.button("🗑️ Clear Thread", use_container_width=True):
+        del st.session_state.chat_histories[context_chat_key]
+        st.rerun()
+
+# Proactive Agent Notifications with Exact Financial Details (Note 3)
 if role_key == "Employee":
     emp_matches = df[df["EmpID"].astype(str).str.upper() == active_emp_id]
     if not emp_matches.empty:
@@ -496,19 +646,25 @@ if role_key == "Employee":
         if offers:
             st.warning(f"🔔 **Proactive Agent Alert:** You have **{len(offers)}** extra-time shift invitation(s) from HR!")
             for camp in offers:
+                exact_bonus = compute_emp_ot_payout(active_emp_id, camp["hours"], camp["ot_type"])
                 with st.container(border=True):
-                    c1, c2 = st.columns([2.5, 1])
-                    c1.markdown(f"**Campaign #{camp['id']}** — **{camp['hours']} hrs** ({camp['ot_type']}) | Dept: **{camp['department']}** | Spots left: **{camp['headcount_needed'] - len(camp['accepted_by'])}**")
+                    c1, c2 = st.columns([2.6, 1])
+                    c1.markdown(
+                        f"**Campaign #{camp['id']}** — **{camp['hours']} hrs** ({camp['ot_type']}) | Dept: **{camp['department']}** | Spots left: **{camp['headcount_needed'] - len(camp['accepted_by'])}**\n\n"
+                        f"💰 **Your Overtime Bonus Upon Completion:** **OMR {exact_bonus:,.2f}** *(added to December payroll)*"
+                    )
                     with c2:
                         b1, b2 = st.columns(2)
                         if b1.button("✅ Accept", key=f"acc_{camp['id']}_{active_emp_id}", type="primary"):
                             camp["accepted_by"].append(active_emp_id)
+                            camp.setdefault("actual_cost_omr", 0.0)
+                            camp["actual_cost_omr"] = round(camp["actual_cost_omr"] + exact_bonus, 2)
                             shared_store["approved_ot_ledger"].setdefault(active_emp_id, {"day": 0.0, "night": 0.0})
                             if "Day" in camp["ot_type"]:
                                 shared_store["approved_ot_ledger"][active_emp_id]["day"] += float(camp["hours"])
                             else:
                                 shared_store["approved_ot_ledger"][active_emp_id]["night"] += float(camp["hours"])
-                            log_agent_action(f"{active_emp_id} accepted Campaign #{camp['id']} ({camp['hours']}h). Attendance verified & December payroll updated.")
+                            log_agent_action(f"{active_emp_id} accepted Campaign #{camp['id']} ({camp['hours']}h) -> Earned OMR {exact_bonus:,.2f} OT bonus.")
                             st.rerun()
                         if b2.button("❌ Decline", key=f"dec_{camp['id']}_{active_emp_id}"):
                             camp["declined_by"].append(active_emp_id)
@@ -520,9 +676,13 @@ elif role_key == "HR":
     if pending_reqs:
         st.info(f"🔔 **Human-in-the-Loop Queue:** **{len(pending_reqs)}** employee extra-time request(s) awaiting your approval.")
         for req in pending_reqs:
+            exact_cost = compute_emp_ot_payout(req["emp_id"], req["hours"], req["ot_type"])
             with st.container(border=True):
-                c1, c2 = st.columns([2.5, 1])
-                c1.markdown(f"**{req['req_id']}** — **{req['emp_name']} ({req['emp_id']})** requested **{req['hours']} hrs** ({req['ot_type']}) | Reason: *{req['reason']}*")
+                c1, c2 = st.columns([2.6, 1])
+                c1.markdown(
+                    f"**{req['req_id']}** — **{req['emp_name']} ({req['emp_id']})** requested **{req['hours']} hrs** ({req['ot_type']}) | Reason: *{req['reason']}*\n\n"
+                    f"💵 **Exact Financial Cost to Company:** **OMR {exact_cost:,.2f}** *(Employee OT Bonus for December)*"
+                )
                 with c2:
                     b1, b2 = st.columns(2)
                     if b1.button("✅ Approve", key=f"app_{req['req_id']}", type="primary"):
@@ -533,57 +693,58 @@ elif role_key == "HR":
                             shared_store["approved_ot_ledger"][eid]["day"] += float(req["hours"])
                         else:
                             shared_store["approved_ot_ledger"][eid]["night"] += float(req["hours"])
-                        log_agent_action(f"HR approved {req['req_id']} for {eid} ({req['hours']}h). December payroll & budget updated.")
+                        log_agent_action(f"HR approved {req['req_id']} for {eid} ({req['hours']}h) -> Cost OMR {exact_cost:,.2f} added to December payroll.")
                         st.rerun()
                     if b2.button("❌ Reject", key=f"rej_{req['req_id']}"):
                         req["status"] = "Rejected"
                         log_agent_action(f"HR rejected {req['req_id']} for {req['emp_id']}.")
                         st.rerun()
 
-# Initialize Chat History
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = [
-        {
-            "role": "assistant",
-            "content": "Hello! I am your **Autonomous Total Rewards & Extra-Time AI Agent**. Tell me what you need in natural language (English or Arabic)—for example:\n- *\"I need 4 workers for 3 hours overtime in Operations\"*\n- *\"Show total rewards and SPF pension forecast for EMP201\"*\n- *\"Audit full company compensation budget\"*",
-            "action": None
-        }
-    ]
-
-# Quick One-Click Prompts for Live Demonstration
+# Role-Specific Quick Commands
 st.markdown("###### ⚡ Quick Agent Commands:")
-q1, q2, q3, q4 = st.columns(4)
 quick_prompt = None
-if q1.button("📄 EMP201 Rewards & Pension", use_container_width=True):
-    quick_prompt = "Generate total rewards and SPF pension statement for EMP201"
-if q2.button("📢 Dispatch 4 Workers (3h OT)", use_container_width=True):
-    quick_prompt = "I want 4 workers for 3 hours overtime"
-if q3.button("🙋‍♂️ Request 4h Night OT", use_container_width=True):
-    quick_prompt = "I want to request 4 hours night overtime for urgent month-end closing"
-if q4.button("📊 Audit Company Budget", use_container_width=True):
-    quick_prompt = "Audit full workforce compensation budget and compliance"
+if role_key == "HR":
+    q1, q2, q3 = st.columns(3)
+    if q1.button("📄 EMP201 Rewards & Pension", use_container_width=True):
+        quick_prompt = "Generate total rewards and SPF pension statement for EMP201"
+    if q2.button("📢 Dispatch 4 Workers (3h OT)", use_container_width=True):
+        quick_prompt = "I want 4 workers for 3 hours overtime"
+    if q3.button("📊 Audit Company Budget", use_container_width=True):
+        quick_prompt = "Audit full workforce compensation budget and compliance"
+else:
+    q1, q2 = st.columns(2)
+    if q1.button(f"📄 My Rewards & SPF Pension ({active_emp_id})", use_container_width=True):
+        quick_prompt = f"Show my total rewards and SPF pension statement for {active_emp_id}"
+    if q2.button("🙋‍♂️ Request 4h Night Overtime", use_container_width=True):
+        quick_prompt = "I want to request 4 hours night overtime for urgent month-end closing"
 
-# Render Chat History
-for idx, msg in enumerate(st.session_state.chat_history):
+# Render Isolated Chat History for Current Context Only
+for idx, msg in enumerate(current_chat):
     with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+        if msg.get("action") and msg["action"].get("intent") == "compliance_blocked":
+            st.error(msg["content"])
+        else:
+            st.markdown(msg["content"])
         act = msg.get("action")
         if act:
             if act["intent"] == "employee_statement":
-                render_employee_statement_card(act["emp_id"], spf_rate=spf_rate, unique_key=str(idx))
+                render_employee_statement_card(act["emp_id"], unique_key=f"{context_chat_key}_{idx}")
             elif act["intent"] == "workforce_audit":
-                render_workforce_audit_card(spf_rate=spf_rate)
+                render_workforce_audit_card()
             elif act["intent"] == "dispatch_ot":
                 if shared_store["hr_ot_campaigns"]:
                     latest = shared_store["hr_ot_campaigns"][0]
-                    st.success(f"📡 **Active Campaign #{latest['id']}** | Target: **{latest['department']}** | Needed: **{latest['headcount_needed']} staff** | Hours: **{latest['hours']}h ({latest['ot_type']})** | Accepted: **{len(latest['accepted_by'])}/{latest['headcount_needed']}**")
+                    st.success(
+                        f"📡 **Active Campaign #{latest['id']}** | Target: **{latest['department']}** | Needed: **{latest['headcount_needed']} staff** | Hours: **{latest['hours']}h ({latest['ot_type']})**\n\n"
+                        f"💰 **Estimated Budget:** **OMR {latest.get('est_cost_omr', 0.0):,.2f}** | **Accepted:** **{len(latest['accepted_by'])}/{latest['headcount_needed']}** | **Confirmed Actual OT Cost:** **OMR {latest.get('actual_cost_omr', 0.0):,.2f}**"
+                    )
 
 # Chat Input
-user_input = st.chat_input("Ask the AI Agent anything (e.g., 'I want 4 workers for 3 hours ov', 'EMP205 statement', 'كم راتب EMP201')...")
+user_input = st.chat_input(f"Message AI Agent as {context_chat_key}...")
 final_prompt = quick_prompt or user_input
 
 if final_prompt:
-    st.session_state.chat_history.append({"role": "user", "content": final_prompt, "action": None})
+    current_chat.append({"role": "user", "content": final_prompt, "action": None})
     with st.chat_message("user"):
         st.markdown(final_prompt)
 
@@ -591,21 +752,27 @@ if final_prompt:
         with st.status("🧠 Agent Reasoning & Executing Workflow...", expanded=False) as status:
             st.write("1. Parsing natural language intent & extracting parameters...")
             result = parse_agent_command(final_prompt, role_key, active_emp_id)
-            st.write(f"2. Intent identified: `{result['intent']}` — Applying Omani Labour & SPF rules...")
+            st.write(f"2. Intent identified: `{result['intent']}` — Calculating financial impact & Omani rules...")
 
-            if result["intent"] == "dispatch_ot":
+            if result["intent"] == "compliance_blocked":
+                log_agent_action(f"Blocked non-compliant OT request ({result['hours']}h) from {active_emp_id if role_key == 'Employee' else 'HR'} under Oman Labour Law cap.")
+                st.write("3. Compliance violation detected (exceeds statutory OT limit). Request blocked.")
+
+            elif result["intent"] == "dispatch_ot":
                 new_camp = {
                     "id": f"OT-{len(shared_store['hr_ot_campaigns']) + 501}",
                     "department": result.get("department", "All Departments"),
                     "headcount_needed": int(result.get("headcount", 2)),
                     "hours": float(result.get("hours", 4.0)),
                     "ot_type": result.get("ot_type", "Day Overtime (1.25x)"),
+                    "est_cost_omr": result.get("total_est_cost", 0.0),
+                    "actual_cost_omr": 0.0,
                     "accepted_by": [],
                     "declined_by": []
                 }
                 shared_store["hr_ot_campaigns"].insert(0, new_camp)
-                log_agent_action(f"Dispatched Campaign #{new_camp['id']} ({new_camp['headcount_needed']} staff, {new_camp['hours']}h) to {new_camp['department']}.")
-                st.write(f"3. Campaign #{new_camp['id']} dispatched to target employee inboxes.")
+                log_agent_action(f"Dispatched Campaign #{new_camp['id']} ({new_camp['headcount_needed']} staff, {new_camp['hours']}h, Est: OMR {new_camp['est_cost_omr']:,.2f}) to {new_camp['department']}.")
+                st.write(f"3. Campaign #{new_camp['id']} dispatched with estimated cost OMR {new_camp['est_cost_omr']:,.2f}.")
 
             elif result["intent"] == "request_ot":
                 emp_row = df[df["EmpID"].astype(str).str.upper() == active_emp_id].iloc[0]
@@ -616,25 +783,33 @@ if final_prompt:
                     "department": emp_row["Department"],
                     "hours": float(result.get("hours", 4.0)),
                     "ot_type": result.get("ot_type", "Day Overtime (1.25x)"),
+                    "est_payout_omr": result.get("est_payout", 0.0),
                     "reason": result.get("reason", final_prompt),
                     "status": "Pending HR Review"
                 }
                 shared_store["emp_ot_requests"].insert(0, new_req)
-                log_agent_action(f"Employee {active_emp_id} submitted {new_req['req_id']} ({new_req['hours']}h) to HR queue.")
+                log_agent_action(f"Employee {active_emp_id} submitted {new_req['req_id']} ({new_req['hours']}h, Bonus: OMR {new_req['est_payout_omr']:,.2f}) to HR queue.")
                 st.write(f"3. Request {new_req['req_id']} queued for HR approval.")
 
             status.update(label="✅ Agent Execution Complete", state="complete", expanded=False)
 
-        st.markdown(result["reply"])
+        if result["intent"] == "compliance_blocked":
+            st.error(result["reply"])
+        else:
+            st.markdown(result["reply"])
+
         if result["intent"] == "employee_statement":
-            render_employee_statement_card(result["emp_id"], spf_rate=spf_rate, unique_key=str(len(st.session_state.chat_history)))
+            render_employee_statement_card(result["emp_id"], unique_key=f"{context_chat_key}_{len(current_chat)}")
         elif result["intent"] == "workforce_audit":
-            render_workforce_audit_card(spf_rate=spf_rate)
+            render_workforce_audit_card()
         elif result["intent"] == "dispatch_ot" and shared_store["hr_ot_campaigns"]:
             latest = shared_store["hr_ot_campaigns"][0]
-            st.success(f"📡 **Active Campaign #{latest['id']}** | Target: **{latest['department']}** | Needed: **{latest['headcount_needed']} staff** | Hours: **{latest['hours']}h ({latest['ot_type']})** | Accepted: **{len(latest['accepted_by'])}/{latest['headcount_needed']}**")
+            st.success(
+                f"📡 **Active Campaign #{latest['id']}** | Target: **{latest['department']}** | Needed: **{latest['headcount_needed']} staff** | Hours: **{latest['hours']}h ({latest['ot_type']})**\n\n"
+                f"💰 **Estimated Budget:** **OMR {latest.get('est_cost_omr', 0.0):,.2f}** | **Accepted:** **{len(latest['accepted_by'])}/{latest['headcount_needed']}** | **Confirmed Actual OT Cost:** **OMR {latest.get('actual_cost_omr', 0.0):,.2f}**"
+            )
 
-    st.session_state.chat_history.append({
+    current_chat.append({
         "role": "assistant",
         "content": result["reply"],
         "action": result
