@@ -160,7 +160,7 @@ def compute_campaign_estimated_cost(department, headcount, hours, ot_type):
     return per_worker_est, total_est
 
 # ==============================================================================
-# 3. QUICK ACCESS PORTAL GATEWAY (NOTE 2)
+# 3. AUTHENTICATION PORTAL (ID & PASSWORD + ONE-CLICK SHORTCUTS)
 # ==============================================================================
 if "auth_role" not in st.session_state:
     st.session_state.auth_role = None
@@ -173,35 +173,47 @@ if st.session_state.auth_role is None:
     st.caption("MNGT3557: Compensation and Performance Management | Group G08 | Oman Labour & SPF Compliance")
     st.divider()
 
-    st.subheader("🚪 Quick Access Portal — Select Your Workspace")
-    st.write("Choose a workspace below using one-click instant access:")
+    st.subheader("🔐 Portal Login — Enter Credentials or Use One-Click Demo Shortcut")
 
     col_hr, col_emp = st.columns(2, gap="large")
 
     with col_hr:
         with st.container(border=True):
-            st.markdown("### 🏢 HR Specialist Portal")
-            st.write("Dispatch department extra-time campaigns with cost estimates, approve employee requests, and audit company-wide compensation budgets.")
-            st.caption("• Full Organization Command Mode\n• Real-Time OT Cost & Budget Tracking")
-            if st.button("⚡ Quick Enter: HR Specialist", type="primary", use_container_width=True):
+            st.markdown("### 🏢 HR Specialist Login")
+            st.caption("Demo Credentials: ID `HR01` | Password `hr123`")
+            hr_id_input = st.text_input("HR Specialist ID:", value="HR01", key="login_hr_id")
+            hr_pw_input = st.text_input("Password:", value="hr123", type="password", key="login_hr_pw")
+
+            b_hr1, b_hr2 = st.columns(2)
+            if b_hr1.button("🔓 Sign In (HR)", type="primary", use_container_width=True):
+                if hr_id_input.strip().upper() == "HR01" and hr_pw_input == "hr123":
+                    st.session_state.auth_role = "HR"
+                    st.rerun()
+                else:
+                    st.error("❌ Invalid HR credentials. Use `HR01` / `hr123`.")
+            if b_hr2.button("⚡ Quick Demo (HR01)", use_container_width=True):
                 st.session_state.auth_role = "HR"
                 st.rerun()
 
     with col_emp:
         with st.container(border=True):
-            st.markdown("### 👤 Employee Self-Service Portal")
-            st.write("Inspect your 12-month Total Rewards statement, Omani SPF retirement forecast, and accept or request extra-time shifts with exact payout previews.")
-            emp_options = [f"{r['EmpID']} - {r['Name']} ({r['Department']})" for _, r in df.iterrows()]
-            selected_emp = st.selectbox("Select Employee Profile:", emp_options, key="gateway_emp_select")
-            chosen_id = selected_emp.split(" - ")[0].strip().upper()
-
-            b_col1, b_col2 = st.columns(2)
-            if b_col1.button(f"⚡ Enter as {chosen_id}", type="primary", use_container_width=True):
-                st.session_state.auth_role = "Employee"
-                st.session_state.auth_emp_id = chosen_id
-                st.rerun()
+            st.markdown("### 👤 Employee Self-Service Login")
             first_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
-            if b_col2.button(f"🚀 Demo Shortcut ({first_emp_id})", use_container_width=True):
+            st.caption(f"Demo Credentials: ID `{first_emp_id}` (or `EMP201`..`EMP220`) | Password `emp123`")
+            emp_id_input = st.text_input("Employee ID:", value=first_emp_id, key="login_emp_id")
+            emp_pw_input = st.text_input("Password:", value="emp123", type="password", key="login_emp_pw")
+
+            b_emp1, b_emp2 = st.columns(2)
+            if b_emp1.button("🔓 Sign In (Employee)", type="primary", use_container_width=True):
+                clean_id = emp_id_input.strip().upper()
+                valid_ids = df["EmpID"].astype(str).str.upper().tolist()
+                if clean_id in valid_ids and emp_pw_input == "emp123":
+                    st.session_state.auth_role = "Employee"
+                    st.session_state.auth_emp_id = clean_id
+                    st.rerun()
+                else:
+                    st.error(f"❌ Invalid Employee ID or password. Try `{first_emp_id}` / `emp123`.")
+            if b_emp2.button(f"⚡ Quick Demo ({first_emp_id})", use_container_width=True):
                 st.session_state.auth_role = "Employee"
                 st.session_state.auth_emp_id = first_emp_id
                 st.rerun()
@@ -267,6 +279,62 @@ def generate_annual_payroll_history(emp_record):
             "Total_Rewards_Value": total_month_rewards
         })
     return pd.DataFrame(records)
+
+def build_component_brief(emp_id, comp_key):
+    """Generates a concise current-month (December) and annual (12-month) summary for a specific benefit/allowance."""
+    matches = df[df["EmpID"].astype(str).str.upper() == emp_id.upper()]
+    if matches.empty:
+        return f"Employee ID `{emp_id}` was not found."
+    emp = matches.iloc[0]
+    m_df = generate_annual_payroll_history(emp)
+    total_ann_pkg = m_df["Total_Rewards_Value"].sum()
+
+    if comp_key == "health":
+        title = "Health Insurance / Medical Allowance (علاوة التأمين الصحي)"
+        dec_val = float(emp["HealthCover_OMR"])
+        ann_val = m_df["Health_Insurance"].sum()
+        note = "Employer-sponsored private medical insurance coverage."
+    elif comp_key == "housing":
+        title = "Housing Allowance (بدل السكن)"
+        dec_val = float(emp["HousingAllow_OMR"])
+        ann_val = dec_val * 12.0
+        note = "Fixed monthly direct cash housing allowance."
+    elif comp_key == "transport":
+        title = "Transportation Allowance (بدل النقل)"
+        dec_val = float(emp["TransportAllow_OMR"])
+        ann_val = dec_val * 12.0
+        note = "Fixed monthly direct cash commuting allowance."
+    elif comp_key == "bonus":
+        title = "Performance & Seasonal Bonus (المكافآت والحوافز)"
+        dec_val = float(m_df.iloc[11]["Incentive_Bonus"])
+        ann_val = m_df["Incentive_Bonus"].sum()
+        note = "Includes standard monthly performance incentives plus 1.5x mid-year (June) and year-end (December) boosts."
+    elif comp_key == "flight":
+        title = "Annual Flight Tickets & Wellness Perks (تذاكر السفر والمزايا)"
+        dec_val = float(emp["FlightTickets_OMR"]) + float(emp["WellnessPerks_OMR"])
+        ann_val = m_df["Perks_Subsidies"].sum()
+        note = "Annual airfare subsidy and employee wellness benefits."
+    elif comp_key == "spf":
+        title = "Oman Social Protection Fund Pension (مساهمة صندوق الحماية الاجتماعية)"
+        dec_val = float(m_df.iloc[11]["SPF_Pension"])
+        ann_val = m_df["SPF_Pension"].sum()
+        is_nat = str(emp.get("Nationality", "Omani")).strip().lower() == "omani"
+        note = "11.0% statutory employer contribution under Royal Decree 52/2023." if is_nat else "Expatriate employee: exempt from SPF pension (covered under EOSG)."
+    else:
+        title = "Base Salary (الراتب الأساسي)"
+        dec_val = float(emp["BaseSalary_OMR"])
+        ann_val = m_df["Base_Salary"].sum()
+        note = "Core fixed monthly base compensation."
+
+    share_pct = (ann_val / total_ann_pkg * 100) if total_ann_pkg > 0 else 0.0
+    return (
+        f"### 📋 {title}\n"
+        f"**Employee:** {emp['Name']} (`{emp_id}`) | **Department:** {emp['Department']}\n\n"
+        f"- **Current Month (December):** **OMR {dec_val:,.2f}**\n"
+        f"- **Annual Total (12 Months):** **OMR {ann_val:,.2f}**\n"
+        f"- **Share of Total Rewards Package:** **{share_pct:.1f}%** *(out of OMR {total_ann_pkg:,.2f} annual total investment)*\n"
+        f"- **Policy Note:** {note}"
+    )
 
 def render_employee_statement_card(emp_id, unique_key="0"):
     matches = df[df["EmpID"].astype(str).str.upper() == emp_id.upper()]
@@ -412,7 +480,7 @@ def render_workforce_audit_card():
     st.bar_chart(df_calc.groupby("Department")["TotalMonthly_OMR"].sum())
 
 # ==============================================================================
-# 5. INTENT PARSER + FINANCIAL OT COST ESTIMATOR + COMPLIANCE GUARDRAIL (NOTE 3)
+# 5. INTENT PARSER + COMPONENT BRIEF + COMPLIANCE GUARDRAIL
 # ==============================================================================
 def parse_agent_command(prompt_text, active_role, active_emp_id):
     text = prompt_text.strip()
@@ -424,6 +492,25 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
         extracted_emp = active_emp_id
     else:
         extracted_emp = f"EMP{emp_match.group(1)}" if emp_match else default_emp
+
+    # Check if user is asking specifically about a single benefit/allowance component (Note 2)
+    comp_map = {
+        "health": ["health", "medical", "insurance", "صحة", "الصحية", "الصحي", "تأمين", "علاج"],
+        "housing": ["housing", "rent", "accommodation", "سكن", "السكن"],
+        "transport": ["transport", "car", "commute", "نقل", "النقل", "مواصلات"],
+        "bonus": ["bonus", "incentive", "بونص", "مكافأة", "مكافآت", "حوافز"],
+        "flight": ["flight", "ticket", "wellness", "perk", "تذاكر", "سفر", "مزايا"],
+        "spf": ["pension", "spf", "retire", "تقاعد", "حماية", "معاش"],
+    }
+    for comp_key, kw_list in comp_map.items():
+        if any(k in low for k in kw_list) and not any(x in low for x in ["full statement", "all rewards", "12 month", "12-month", "كشف شامل"]):
+            brief_text = build_component_brief(extracted_emp, comp_key)
+            return {
+                "intent": "component_brief",
+                "emp_id": extracted_emp,
+                "component": comp_key,
+                "reply": brief_text
+            }
 
     dept = "All Departments"
     if any(k in low for k in ["operat", "ops", "عمليات", "التشغيل"]):
@@ -459,7 +546,7 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
 
     ot_keywords = ["ot", "ov", "overtime", "over time", "extra", "shift", "worker", "wnat", "want", "need", "dispatch", "ساعات", "اضافي", "إضافي", "اوفر", "عمال", "موظفين", "محتاج", "ابي", "اريد"]
     audit_keywords = ["audit", "budget", "all", "company", "workforce", "department", "summary", "total cost", "highest", "average", "ميزانية", "الشركة", "الاقسام", "تدقيق", "ملخص"]
-    statement_keywords = ["statement", "reward", "salary", "pay", "pension", "spf", "retire", "كشف", "راتب", "مكافآت", "تقاعد", "حماية"]
+    statement_keywords = ["statement", "reward", "salary", "pay", "كشف", "راتب", "رواتب"]
 
     if any(k in low for k in ot_keywords):
         current_led = shared_store["approved_ot_ledger"].get(active_emp_id, {"day": 0.0, "night": 0.0})
@@ -540,12 +627,12 @@ def parse_agent_command(prompt_text, active_role, active_emp_id):
             f"- **Average Monthly Base Salary:** OMR {avg_sal:,.2f}\n"
             f"- **Highest Base Earner:** {top_emp['Name']} ({top_emp['EmpID']}, {top_emp['Department']}) at OMR {top_emp['BaseSalary_OMR']:,.2f}/mo\n"
             f"- **Workforce Split:** {omani_cnt} Omani nationals (11% statutory SPF Pension) and {len(df) - omani_cnt} Expatriates (EOSG).\n\n"
-            f"You can also ask me to **dispatch overtime workers**, **generate any employee's rewards/pension statement**, or **audit department budgets**."
+            f"You can also ask me about **specific allowances** (e.g., *health insurance*, *housing*), **dispatch overtime workers**, or **generate full 12-month statements**."
         )
     }
 
 # ==============================================================================
-# 6. SIDEBAR: FIXED STATUTORY RULES & QUICK ROLE SWITCHER (NOTES 1 & 2)
+# 6. SIDEBAR: FIXED STATUTORY RULES & LOGOUT / PORTAL SWITCH
 # ==============================================================================
 role_key = st.session_state.auth_role
 active_emp_id = st.session_state.auth_emp_id
@@ -555,7 +642,7 @@ with st.sidebar:
     st.caption("MNGT3557 | Topic 8 Autonomous Agent")
 
     if role_key == "HR":
-        st.success("🏢 Logged in as: **HR Specialist**")
+        st.success("🏢 Logged in as: **HR Specialist (HR01)**")
     else:
         emp_name_sb = df[df["EmpID"].astype(str).str.upper() == active_emp_id].iloc[0]["Name"]
         st.info(f"👤 Logged in as: **{emp_name_sb} ({active_emp_id})**")
@@ -570,7 +657,7 @@ with st.sidebar:
     c_sb1, c_sb2 = st.columns(2)
     if c_sb1.button("🔄 Sync Memory", use_container_width=True):
         st.rerun()
-    if c_sb2.button("🚪 Switch Portal", use_container_width=True):
+    if c_sb2.button("🚪 Logout / Portal", use_container_width=True):
         st.session_state.auth_role = None
         st.rerun()
 
@@ -591,7 +678,7 @@ with st.sidebar:
         st.caption(item)
 
 # ==============================================================================
-# 7. MAIN AGENT WORKSPACE (ISOLATED CHAT + FINANCIAL OT DETAILS)
+# 7. MAIN AGENT WORKSPACE (ISOLATED CHAT + COMPONENT BRIEFS + OT COSTS)
 # ==============================================================================
 context_chat_key = "HR" if role_key == "HR" else active_emp_id
 
@@ -602,17 +689,18 @@ if context_chat_key not in st.session_state.chat_histories:
     if role_key == "HR":
         welcome_msg = (
             "Hello **HR Specialist**! I am your **Autonomous Total Rewards & Extra-Time AI Agent**. "
-            "Ask me in English or Arabic to dispatch overtime shifts (with automatic cost estimation), audit department budgets, or inspect any employee's package:\n"
+            "Ask me in English or Arabic to dispatch overtime shifts (with automatic cost estimation), inspect specific allowances (e.g., *health allowance*), or audit department budgets:\n"
             "- *\"I need 4 workers for 3 hours overtime in Operations\"*\n"
-            "- *\"Show total rewards and SPF pension forecast for EMP201\"*\n"
-            "- *\"Audit full company compensation budget\"*"
+            "- *\"What is the health allowance for EMP201?\"*\n"
+            "- *\"Show full 12-month statement for EMP201\"*"
         )
     else:
         emp_name_display = df[df["EmpID"].astype(str).str.upper() == active_emp_id].iloc[0]["Name"]
         welcome_msg = (
             f"Hello **{emp_name_display} ({active_emp_id})**! This is your private **Total Rewards & Extra-Time AI Assistant**.\n"
-            f"- Ask *\"Show my total rewards and SPF pension forecast\"* to view your 12-month breakdown.\n"
-            f"- Ask *\"I want to request 4 hours night overtime\"* to see your exact expected bonus and submit to HR."
+            f"- Ask *\"What is my health allowance?\"* or *\"كم علاوة الصحة؟\"* for a current-month & annual brief.\n"
+            f"- Ask *\"Show full statement\"* for your complete 12-month Total Rewards & SPF Pension forecast.\n"
+            f"- Ask *\"I want to request 4 hours night overtime\"* to see your expected bonus and submit to HR."
         )
     st.session_state.chat_histories[context_chat_key] = [
         {"role": "assistant", "content": welcome_msg, "action": None}
@@ -623,14 +711,14 @@ current_chat = st.session_state.chat_histories[context_chat_key]
 header_col, clear_col = st.columns([4, 1])
 with header_col:
     st.title("🤖 Autonomous Total Rewards & Extra-Time AI Agent")
-    st.caption(f"Private Thread Context: **{'🏢 HR Specialist' if role_key == 'HR' else f'👤 Employee ({active_emp_id})'}**")
+    st.caption(f"Private Thread Context: **{'🏢 HR Specialist (HR01)' if role_key == 'HR' else f'👤 Employee ({active_emp_id})'}**")
 with clear_col:
     st.write("")
     if st.button("🗑️ Clear Thread", use_container_width=True):
         del st.session_state.chat_histories[context_chat_key]
         st.rerun()
 
-# Proactive Agent Notifications with Exact Financial Details (Note 3)
+# Proactive Agent Notifications with Exact Financial Details
 if role_key == "Employee":
     emp_matches = df[df["EmpID"].astype(str).str.upper() == active_emp_id]
     if not emp_matches.empty:
@@ -705,17 +793,19 @@ st.markdown("###### ⚡ Quick Agent Commands:")
 quick_prompt = None
 if role_key == "HR":
     q1, q2, q3 = st.columns(3)
-    if q1.button("📄 EMP201 Rewards & Pension", use_container_width=True):
-        quick_prompt = "Generate total rewards and SPF pension statement for EMP201"
+    if q1.button("📄 EMP201 Full Statement", use_container_width=True):
+        quick_prompt = "Show full statement for EMP201"
     if q2.button("📢 Dispatch 4 Workers (3h OT)", use_container_width=True):
         quick_prompt = "I want 4 workers for 3 hours overtime"
     if q3.button("📊 Audit Company Budget", use_container_width=True):
         quick_prompt = "Audit full workforce compensation budget and compliance"
 else:
-    q1, q2 = st.columns(2)
-    if q1.button(f"📄 My Rewards & SPF Pension ({active_emp_id})", use_container_width=True):
-        quick_prompt = f"Show my total rewards and SPF pension statement for {active_emp_id}"
-    if q2.button("🙋‍♂️ Request 4h Night Overtime", use_container_width=True):
+    q1, q2, q3 = st.columns(3)
+    if q1.button("🏥 My Health Allowance", use_container_width=True):
+        quick_prompt = "What is my health allowance?"
+    if q2.button(f"📄 Full 12-Month Statement", use_container_width=True):
+        quick_prompt = f"Show full statement for {active_emp_id}"
+    if q3.button("🙋‍♂️ Request 4h Night OT", use_container_width=True):
         quick_prompt = "I want to request 4 hours night overtime for urgent month-end closing"
 
 # Render Isolated Chat History for Current Context Only
