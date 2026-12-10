@@ -1,181 +1,227 @@
-def parse_agent_command(prompt_text, active_role, active_emp_id):
-    text = prompt_text.strip()
-    low = text.lower()
+import streamlit as st
+import pandas as pd
+import numpy as np
+import json
+import os
+import re
+from datetime import datetime
 
-    emp_match = re.search(r'\b(?:emp\s*)?(20\d|21\d|220)\b', low)
-    default_emp = str(df.iloc[0]["EmpID"]).upper()
-    if active_role == "Employee":
-        extracted_emp = active_emp_id
-    else:
-        extracted_emp = f"EMP{emp_match.group(1)}" if emp_match else default_emp
+st.set_page_config(page_title="Autonomous HR Rewards & Extra-Time Agent", page_icon="🤖", layout="wide")
 
-    all_scope_keywords = [
-        "all", "every", "everyone", "employees", "staff", "workforce", "company",
-        "كل", "الكل", "الجميع", "الموظفين", "موظفي", "الشركة"
-    ]
-    wants_all_employees = (active_role == "HR") and (emp_match is None) and any(
-        re.search(rf'(?<!\w){re.escape(k)}(?!\w)', low) if k.isascii() else (k in low)
-        for k in all_scope_keywords
-    )
+# ==============================================================================
+# 1. LOAD & AUTO-NORMALIZE DATASET
+# ==============================================================================
+@st.cache_data
+def load_data():
+    try:
+        raw_df = pd.read_csv("dataset.csv")
+    except Exception:
+        return pd.DataFrame()
 
-    # 1. Single or all-employee benefit / allowance brief
-    comp_map = {
-        "health": ["health", "medical", "insurance", "صحة", "الصحية", "الصحي", "تأمين", "علاج"],
-        "housing": ["housing", "rent", "accommodation", "سكن", "السكن"],
-        "transport": ["transport", "car", "commute", "نقل", "النقل", "مواصلات"],
-        "bonus": ["bonus", "incentive", "بونص", "مكافأة", "مكافآت", "حوافز"],
-        "flight": ["flight", "ticket", "wellness", "perk", "تذاكر", "سفر", "مزايا"],
-        "spf": ["pension", "spf", "retire", "تقاعد", "حماية", "معاش"],
-    }
-    for comp_key, kw_list in comp_map.items():
-        matched_comp = any(
-            re.search(rf'\b{re.escape(k)}\b', low) if k.isascii() else (k in low)
-            for k in kw_list
-        )
-        if matched_comp and not any(x in low for x in ["full statement", "all rewards", "12 month", "12-month", "annual total rewards", "كشف شامل"]):
-            if wants_all_employees:
-                summary_text, breakdown_df = build_all_employees_component_brief(comp_key)
-                return {
-                    "intent": "all_component_brief",
-                    "component": comp_key,
-                    "breakdown_df": breakdown_df,
-                    "reply": summary_text
-                }
-            brief_text = build_component_brief(extracted_emp, comp_key)
-            return {
-                "intent": "component_brief",
-                "emp_id": extracted_emp,
-                "component": comp_key,
-                "reply": brief_text
-            }
+    if raw_df.empty:
+        return raw_df
 
-    # 2. Full statement or workforce / annual total rewards audit (checked BEFORE overtime)
-    statement_keywords = ["statement", "reward", "rewards", "salary", "pay", "كشف", "راتب", "رواتب", "مكافآت"]
-    audit_keywords = ["audit", "budget", "company", "workforce", "department", "summary", "total cost", "highest", "average", "ميزانية", "الشركة", "الاقسام", "تدقيق", "ملخص"]
+    col_map = {}
+    for c in raw_df.columns:
+        cl = c.strip().lower().replace("_", "").replace(" ", "")
+        if cl in ["empid", "employeeid", "id"]:
+            col_map[c] = "EmpID"
+        elif cl in ["name", "fullname", "employeename"]:
+            col_map[c] = "Name"
+        elif cl in ["department", "dept"]:
+            col_map[c] = "Department"
+        elif cl in ["grade", "jobgrade"]:
+            col_map[c] = "Grade"
+        elif "basesalary" in cl or cl == "salary":
+            col_map[c] = "BaseSalary_OMR"
+        elif "bonus" in cl:
+            col_map[c] = "Bonus_OMR"
+        elif "housing" in cl:
+            col_map[c] = "HousingAllow_OMR"
+        elif "transport" in cl:
+            col_map[c] = "TransportAllow_OMR"
+        elif "health" in cl:
+            col_map[c] = "HealthCover_OMR"
+        elif "pension" in cl or "spf" in cl:
+            col_map[c] = "PensionContrib_OMR"
+        elif "flight" in cl or "ticket" in cl:
+            col_map[c] = "FlightTickets_OMR"
+        elif "wellness" in cl or "perk" in cl:
+            col_map[c] = "WellnessPerks_OMR"
+        elif "national" in cl:
+            col_map[c] = "Nationality"
+        elif cl == "age":
+            col_map[c] = "Age"
+        elif "service" in cl or "tenure" in cl:
+            col_map[c] = "YearsOfService"
 
-    has_statement_kw = any(
-        re.search(rf'\b{re.escape(k)}\b', low) if k.isascii() else (k in low)
-        for k in statement_keywords
-    )
-    has_audit_kw = any(
-        re.search(rf'\b{re.escape(k)}\b', low) if k.isascii() else (k in low)
-        for k in audit_keywords
-    )
+    df_clean = raw_df.rename(columns=col_map).copy()
 
-    if emp_match or (has_statement_kw and not wants_all_employees and active_role == "Employee"):
-        return {
-            "intent": "employee_statement",
-            "emp_id": extracted_emp,
-            "reply": f"Here is the full 12-month Total Rewards & Omani SPF Pension forecast for **{extracted_emp}**:"
-        }
-
-    if has_audit_kw or (has_statement_kw and wants_all_employees):
-        if active_role == "Employee":
-            return {
-                "intent": "employee_statement",
-                "emp_id": active_emp_id,
-                "reply": f"🔒 **Role Privacy Guardrail:** Company-wide audits are restricted to HR Specialists. Here is your personal Total Rewards & SPF Pension statement (**{active_emp_id}**):"
-            }
-        return {
-            "intent": "workforce_audit",
-            "reply": "Here is the live organization-wide compensation budget and workforce compliance audit:"
-        }
-
-    # 3. Overtime dispatch / request (using word boundaries so 'ot' inside 'total' never matches)
-    dept = "All Departments"
-    if any(k in low for k in ["operat", "ops", "عمليات", "التشغيل"]):
-        dept = "Operations"
-    elif re.search(r'\b(it|tech)\b', low) or any(k in low for k in ["تقنية", "معلومات"]):
-        dept = "IT"
-    elif any(k in low for k in ["fin", "money", "account", "مالية", "محاسبة"]):
-        dept = "Finance"
-    elif any(k in low for k in ["logis", "supply", "لوجست", "امداد"]):
-        dept = "Logistics"
-    elif re.search(r'\bhr\b', low) and any(k in low for k in ["dept", "department", "قسم", "in hr", "for hr"]):
-        dept = "HR"
-
-    ot_type = "Night Overtime (1.50x)" if any(k in low for k in ["night", "evening", "1.5", "ليل", "مسائ"]) else "Day Overtime (1.25x)"
-
-    headcount = 2
-    hours = 4.0
-    hc_match = re.search(r'(\d+)\s*(?:worker|workers|wnat|staff|emp|employee|employees|people|guys|person|عمال|عامل|موظف|موظفين|اشخاص)', low)
-    if hc_match:
-        headcount = max(1, int(hc_match.group(1)))
-
-    hr_match = re.search(r'(\d+(?:\.\d+)?)\s*(?:hour|hours|hrs|hr|h|ov|ot|ساعة|ساعات|ساعه)', low)
-    if hr_match:
-        hours = max(0.5, float(hr_match.group(1)))
-    else:
-        nums = re.findall(r'\b\d+(?:\.\d+)?\b', low)
-        filtered_nums = [float(n) for n in nums if not (201 <= float(n) <= 220)]
-        if len(filtered_nums) >= 2:
-            headcount = int(filtered_nums[0])
-            hours = float(filtered_nums[1])
-        elif len(filtered_nums) == 1:
-            hours = float(filtered_nums[0])
-
-    ot_pattern = r'\b(?:ot|ov|overtime|over\s*time|extra\s*(?:time|shift|hours?)|workers?|wnat|dispatch)\b|ساعات|اضافي|إضافي|اوفر|عمال|موظفين|محتاج|ابي|اريد'
-    if re.search(ot_pattern, low):
-        current_led = shared_store["approved_ot_ledger"].get(active_emp_id, {"day": 0.0, "night": 0.0})
-        already_approved = current_led["day"] + current_led["night"]
-
-        if hours <= 0 or hours > MAX_MONTHLY_OT_HOURS or (active_role == "Employee" and (already_approved + hours) > MAX_MONTHLY_OT_HOURS):
-            return {
-                "intent": "compliance_blocked",
-                "hours": hours,
-                "reply": (
-                    f"⛔ **Oman Labour Law Compliance Block (Royal Decree 53/2023):**\n"
-                    f"Your request for **{hours} overtime hours** exceeds the statutory maximum threshold (**4 hours/day** or **{MAX_MONTHLY_OT_HOURS:.0f} hours/month** cap; current approved December balance: **{already_approved:.1f} hrs**).\n\n"
-                    f"Please submit a compliant request within the legal limit (e.g., **4 to 40 hours/month**)."
-                )
-            }
-
-        if active_role == "Employee" and not re.search(r'\b(?:workers?|staff|dispatch)\b|عمال|موظفين', low):
-            est_earnings = compute_emp_ot_payout(active_emp_id, hours, ot_type)
-            return {
-                "intent": "request_ot",
-                "emp_id": active_emp_id,
-                "department": dept,
-                "headcount": 1,
-                "hours": hours,
-                "ot_type": ot_type,
-                "est_payout": est_earnings,
-                "reason": text,
-                "reply": (
-                    f"✅ **Compliance Verified & Request Submitted!**\n"
-                    f"- **Requested Extra Time:** {hours} hrs ({ot_type})\n"
-                    f"- **Your Expected Overtime Bonus:** **OMR {est_earnings:,.2f}** (calculated at `{1.50 if 'Night' in ot_type else 1.25}x` of your hourly base rate, credited to your **December** payroll upon HR approval)."
-                )
-            }
+    if "EmpID" not in df_clean.columns:
+        df_clean["EmpID"] = [f"EMP{201 + i}" for i in range(len(df_clean))]
+    if "Name" not in df_clean.columns:
+        df_clean["Name"] = [f"Employee {i + 1}" for i in range(len(df_clean))]
+    if "Department" not in df_clean.columns:
+        df_clean["Department"] = "Operations"
+    if "Grade" not in df_clean.columns:
+        df_clean["Grade"] = "G2"
+    for num_col, default_val in [
+        ("BaseSalary_OMR", 800.0),
+        ("Bonus_OMR", 50.0),
+        ("HousingAllow_OMR", 150.0),
+        ("TransportAllow_OMR", 60.0),
+        ("HealthCover_OMR", 35.0),
+        ("PensionContrib_OMR", 88.0),
+        ("FlightTickets_OMR", 25.0),
+        ("WellnessPerks_OMR", 15.0),
+    ]:
+        if num_col not in df_clean.columns:
+            df_clean[num_col] = default_val
         else:
-            per_worker_est, total_est = compute_campaign_estimated_cost(dept, headcount, hours, ot_type)
-            return {
-                "intent": "dispatch_ot",
-                "emp_id": extracted_emp,
-                "department": dept,
-                "headcount": headcount,
-                "hours": hours,
-                "ot_type": ot_type,
-                "per_worker_est": per_worker_est,
-                "total_est_cost": total_est,
-                "reply": (
-                    f"✅ **Compliance Verified & Extra-Time Campaign Dispatched!**\n"
-                    f"- **Target Scope:** {headcount} worker(s) in **{dept}** for **{hours} hrs** ({ot_type})\n"
-                    f"- **Financial Impact Estimate:** **OMR {total_est:,.2f}** total company cost (~**OMR {per_worker_est:,.2f}** overtime bonus per employee based on department hourly rates; exact payout locks in as each employee accepts)."
-                )
-            }
+            df_clean[num_col] = pd.to_numeric(df_clean[num_col], errors="coerce").fillna(default_val)
 
-    # 4. General workforce Q&A fallback
-    top_emp = df.loc[df["BaseSalary_OMR"].idxmax()]
-    avg_sal = df["BaseSalary_OMR"].mean()
-    omani_cnt = (df["Nationality"].astype(str).str.lower() == "omani").sum()
+    if "Nationality" not in df_clean.columns:
+        df_clean["Nationality"] = df_clean["PensionContrib_OMR"].apply(lambda x: "Omani" if float(x) > 0 else "Expatriate")
+    if "Age" not in df_clean.columns:
+        np.random.seed(42)
+        df_clean["Age"] = np.random.randint(26, 52, size=len(df_clean))
+    if "YearsOfService" not in df_clean.columns:
+        df_clean["YearsOfService"] = df_clean["Age"].apply(lambda a: max(1, int(a) - 24))
+
+    return df_clean
+
+df = load_data()
+
+if df.empty:
+    st.error("⚠️ 'dataset.csv' was not found or is empty. Please ensure 'dataset.csv' is in your GitHub repository.")
+    st.stop()
+
+# ==============================================================================
+# 2. STATUTORY CONSTANTS & SHARED AGENT MEMORY
+# ==============================================================================
+SPF_EMPLOYER_RATE = 0.11       # Fixed Omani Social Protection Law (RD 52/2023)
+SPF_EMPLOYEE_RATE = 0.075      # Fixed Omani Social Protection Law (RD 52/2023)
+RETIREMENT_AGE = 60            # Official Retirement Age
+MAX_MONTHLY_OT_HOURS = 80.0    # Oman Labour Law cap (RD 53/2023): max 4h/day * 20 days
+STATE_FILE = "agent_shared_state.json"
+
+@st.cache_resource
+def get_shared_agent_store():
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and "hr_ot_campaigns" in data:
+                    return data
+        except Exception:
+            pass
     return {
-        "intent": "general_qa",
-        "reply": (
-            f"I analyzed your query across our **{len(df)}-employee** workforce registry:\n"
-            f"- **Average Monthly Base Salary:** OMR {avg_sal:,.2f}\n"
-            f"- **Highest Base Earner:** {top_emp['Name']} ({top_emp['EmpID']}, {top_emp['Department']}) at OMR {top_emp['BaseSalary_OMR']:,.2f}/mo\n"
-            f"- **Workforce Split:** {omani_cnt} Omani nationals (11% statutory SPF Pension) and {len(df) - omani_cnt} Expatriates (EOSG).\n\n"
-            f"You can also ask me about **specific allowances** (e.g., *health insurance*, *SPF for all employees*), **dispatch overtime workers**, or **generate full 12-month statements**."
-        )
+        "hr_ot_campaigns": [],
+        "emp_ot_requests": [],
+        "approved_ot_ledger": {},
+        "agent_reasoning_log": [
+            "🤖 [System Boot] Autonomous HR Compensation & Extra-Time Agent initialized."
+        ]
     }
+
+shared_store = get_shared_agent_store()
+
+def save_shared_store():
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(shared_store, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def log_agent_action(message):
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    shared_store["agent_reasoning_log"].insert(0, f"🤖 [{timestamp}] {message}")
+    save_shared_store()
+
+def compute_emp_ot_payout(emp_id, hours, ot_type):
+    matches = df[df["EmpID"].astype(str).str.upper() == emp_id.upper()]
+    if matches.empty:
+        return 0.0
+    base_sal = float(matches.iloc[0]["BaseSalary_OMR"])
+    hourly_rate = base_sal / 240.0
+    mult = 1.50 if "Night" in ot_type else 1.25
+    return round(hourly_rate * mult * float(hours), 2)
+
+def compute_campaign_estimated_cost(department, headcount, hours, ot_type):
+    if department == "All Departments":
+        sub = df
+    else:
+        sub = df[df["Department"].astype(str).str.lower() == department.lower()]
+        if sub.empty:
+            sub = df
+    avg_base = float(sub["BaseSalary_OMR"].mean())
+    avg_hourly = avg_base / 240.0
+    mult = 1.50 if "Night" in ot_type else 1.25
+    per_worker_est = round(avg_hourly * mult * float(hours), 2)
+    total_est = round(per_worker_est * int(headcount), 2)
+    return per_worker_est, total_est
+
+# ==============================================================================
+# 3. AUTHENTICATION PORTAL (ID & PASSWORD + ONE-CLICK SHORTCUTS)
+# ==============================================================================
+if "auth_role" not in st.session_state:
+    st.session_state.auth_role = None
+if "auth_emp_id" not in st.session_state:
+    st.session_state.auth_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
+
+if st.session_state.auth_role is None:
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.title("🤖 Autonomous Total Rewards & Extra-Time AI Agent")
+    st.caption("MNGT3557: Compensation and Performance Management | Group G08 | Oman Labour & SPF Compliance")
+    st.divider()
+
+    st.subheader("🔐 Portal Login — Enter Credentials or Use One-Click Demo Shortcut")
+
+    col_hr, col_emp = st.columns(2, gap="large")
+
+    with col_hr:
+        with st.container(border=True):
+            st.markdown("### 🏢 HR Specialist Login")
+            st.caption("Demo Credentials: ID `HR01` | Password `hr123`")
+            hr_id_input = st.text_input("HR Specialist ID:", value="HR01", key="login_hr_id")
+            hr_pw_input = st.text_input("Password:", value="hr123", type="password", key="login_hr_pw")
+
+            b_hr1, b_hr2 = st.columns(2)
+            if b_hr1.button("🔓 Sign In (HR)", type="primary", use_container_width=True):
+                if hr_id_input.strip().upper() == "HR01" and hr_pw_input == "hr123":
+                    st.session_state.auth_role = "HR"
+                    st.rerun()
+                else:
+                    st.error("❌ Invalid HR credentials. Use `HR01` / `hr123`.")
+            if b_hr2.button("⚡ Quick Demo (HR01)", use_container_width=True):
+                st.session_state.auth_role = "HR"
+                st.rerun()
+
+    with col_emp:
+        with st.container(border=True):
+            st.markdown("### 👤 Employee Self-Service Login")
+            first_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
+            st.caption(f"Demo Credentials: ID `{first_emp_id}` (or `EMP201`..`EMP220`) | Password `emp123`")
+            emp_id_input = st.text_input("Employee ID:", value=first_emp_id, key="login_emp_id")
+            emp_pw_input = st.text_input("Password:", value="emp123", type="password", key="login_emp_pw")
+
+            b_emp1, b_emp2 = st.columns(2)
+            if b_emp1.button("🔓 Sign In (Employee)", type="primary", use_container_width=True):
+                clean_id = emp_id_input.strip().upper()
+                valid_ids = df["EmpID"].astype(str).str.upper().tolist()
+                if clean_id in valid_ids and emp_pw_input == "emp123":
+                    st.session_state.auth_role = "Employee"
+                    st.session_state.auth_emp_id = clean_id
+                    st.rerun()
+                else:
+                    st.error(f"❌ Invalid Employee ID or password. Try `{first_emp_id}` / `emp123`.")
+            if b_emp2.button(f"⚡ Quick Demo ({first_emp_id})", use_container_width=True):
+                st.session_state.auth_role = "Employee"
+                st.session_state.auth_emp_id = first_emp_id
+                st.rerun()
+
+    st.stop()
+
+# ==============================================================================
+# 4. CALCULATION ENGINES (12-MONTH PAYROLL & OMANI SPF PENSION)
+# =================================================================
