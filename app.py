@@ -206,8 +206,7 @@ first_emp_id = str(df.iloc[0]["EmpID"]).strip().upper()
 
 if "auth_role" not in st.session_state:
     st.session_state.auth_role = None
-if "auth_emp_id" not in st.session_state or not get_employee_row(st.session_state.auth_emp_id):
-    st.session_state.auth_emp_id = first_emp_id
+if "auth_emp_id" not in st.session_state or get_employee_row(st.session_state.auth_emp_id) is None:
 
 if st.session_state.auth_role is None:
     st.markdown("<br>", unsafe_allow_html=True)
